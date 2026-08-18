@@ -16,11 +16,15 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
+APPLY_DEBOUNCE_MS = 700
+
+
 def _resolve_ddcutil() -> Path:
+    home_bin = Path.home() / ".local/bin/ddcutil-run"
     found = shutil.which("ddcutil-run")
     if found:
         return Path(found)
-    return Path.home() / ".local/bin/ddcutil-run"
+    return home_bin
 
 
 DDCUTIL = _resolve_ddcutil()
@@ -129,6 +133,7 @@ class DisplayRow:
         self.on_applied = on_applied
         self._block = False
         self._applying = False
+        self._debounce_id: int | None = None
 
         label_text = info.connector or f"Display {info.number}"
         if info.monitor:
@@ -142,9 +147,10 @@ class DisplayRow:
         self.scale.set_draw_value(False)
         self.scale.connect("value-changed", self._on_value_changed)
 
-        release = Gtk.GestureClick()
-        release.connect("released", self._on_released)
-        self.scale.add_controller(release)
+        # drag-end hoạt động ổn định hơn GestureClick trên Gtk.Scale
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-end", self._on_drag_end)
+        self.scale.add_controller(drag)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         header.append(self.label)
@@ -154,37 +160,56 @@ class DisplayRow:
         self.box.append(header)
         self.box.append(self.scale)
 
-    def set_value(self, value: int, apply_now: bool = False) -> None:
+    def set_value(self, value: int, apply_now: bool = False, from_sync: bool = False) -> None:
         self._block = True
         self.scale.set_value(value)
         self.value_label.set_text(f"{value}%")
         self._block = False
         if apply_now:
-            self._apply(value)
+            self._apply(value, from_sync=from_sync)
+
+    def get_value(self) -> int:
+        return int(self.scale.get_value())
 
     def _on_value_changed(self, _scale) -> None:
         if self._block:
             return
-        self.value_label.set_text(f"{int(self.scale.get_value())}%")
+        value = int(self.scale.get_value())
+        self.value_label.set_text(f"{value}%")
+        if self._debounce_id is not None:
+            GLib.source_remove(self._debounce_id)
+        self._debounce_id = GLib.timeout_add(
+            APPLY_DEBOUNCE_MS, self._debounced_apply, value
+        )
 
-    def _on_released(self, _gesture, _n_press, _x, _y) -> None:
+    def _debounced_apply(self, value: int) -> int:
+        self._debounce_id = None
+        self._apply(value)
+        return GLib.SOURCE_REMOVE
+
+    def _on_drag_end(self, _gesture, _offset_x, _offset_y) -> None:
         if self._block or self._applying:
             return
+        if self._debounce_id is not None:
+            GLib.source_remove(self._debounce_id)
+            self._debounce_id = None
         self._apply(int(self.scale.get_value()))
 
-    def _apply(self, value: int) -> None:
+    def _apply(self, value: int, from_sync: bool = False) -> None:
         if self._applying:
             return
         self._applying = True
         display = self.info.number
         run_in_thread(
             lambda: set_brightness(display, value),
-            lambda _result, error: self._on_apply_done(display, value, error),
+            lambda _result, error: self._on_apply_done(display, value, error, from_sync),
         )
 
-    def _on_apply_done(self, display: int, value: int, error: Exception | None) -> None:
+    def _on_apply_done(
+        self, display: int, value: int, error: Exception | None, from_sync: bool
+    ) -> None:
         self._applying = False
-        self.on_applied(display, value, str(error) if error else None)
+        self.on_applied(display, value, str(error) if error else None, from_sync)
 
 
 class BrightnessApp(Gtk.Application):
@@ -194,10 +219,11 @@ class BrightnessApp(Gtk.Application):
         self.sync_enabled = False
         self.status_label: Gtk.Label | None = None
         self.window: Gtk.ApplicationWindow | None = None
+        self._load_errors = 0
 
     def do_activate(self) -> None:
         self.window = Gtk.ApplicationWindow(application=self, title="Độ sáng màn hình")
-        self.window.set_default_size(520, 320)
+        self.window.set_default_size(520, 360)
 
         displays = load_cached_displays()
         if not displays:
@@ -228,7 +254,7 @@ class BrightnessApp(Gtk.Application):
         content.append(title)
 
         hint = Gtk.Label(
-            label="Kéo slider rồi thả chuột để áp dụng (~0.6s/màn). Nút +/- nhanh hơn khi kéo.",
+            label="Kéo slider (tự áp dụng sau ~0.7s) hoặc bấm Áp dụng / +/-.",
             xalign=0,
             wrap=True,
         )
@@ -253,10 +279,13 @@ class BrightnessApp(Gtk.Application):
         minus_btn.connect("clicked", lambda *_: self._step_all(-10))
         plus_btn = Gtk.Button(label="Tăng 10%")
         plus_btn.connect("clicked", lambda *_: self._step_all(10))
+        apply_btn = Gtk.Button(label="Áp dụng")
+        apply_btn.connect("clicked", self._on_apply_all)
         refresh_btn = Gtk.Button(label="Đọc lại")
         refresh_btn.connect("clicked", self._on_refresh)
         button_box.append(minus_btn)
         button_box.append(plus_btn)
+        button_box.append(apply_btn)
         button_box.append(refresh_btn)
         content.append(button_box)
 
@@ -268,9 +297,11 @@ class BrightnessApp(Gtk.Application):
             self.window.set_child(content)
 
     def _on_detect_done(self, displays: list[DisplayInfo] | None, error: Exception | None) -> None:
-        if error or not displays:
+        if error:
+            if self.status_label:
+                self.status_label.set_text(f"Detect: {error}")
             return
-        if len(displays) != len(self.rows):
+        if not displays or len(displays) != len(self.rows):
             return
         for row, info in zip(self.rows, displays, strict=False):
             row.info.connector = info.connector
@@ -290,30 +321,42 @@ class BrightnessApp(Gtk.Application):
     def _on_brightness_loaded(
         self, row: DisplayRow, value: int | None, error: Exception | None
     ) -> None:
-        if error is None and value is not None:
+        if error is not None:
+            self._load_errors += 1
+            if self.status_label:
+                self.status_label.set_text(f"Màn {row.info.number}: {error}")
+            return
+        if value is not None:
             row.set_value(value)
-        if self.status_label:
-            self.status_label.set_text("Sẵn sàng — thả chuột sau khi kéo slider")
+        if self.status_label and self._load_errors == 0:
+            self.status_label.set_text("Sẵn sàng")
 
     def _on_sync_toggle(self, switch, _state) -> bool:
         self.sync_enabled = switch.get_active()
         return False
 
-    def _on_display_applied(self, display: int, value: int, error: str | None) -> None:
+    def _on_display_applied(
+        self, display: int, value: int, error: str | None, from_sync: bool
+    ) -> None:
         if error:
             if self.status_label:
                 self.status_label.set_text(f"Màn {display}: {error}")
             return
 
-        if self.sync_enabled:
+        if self.sync_enabled and not from_sync:
             for row in self.rows:
                 if row.info.number != display:
-                    row.set_value(value, apply_now=True)
+                    row.set_value(value, apply_now=True, from_sync=True)
 
         if self.status_label:
             self.status_label.set_text(f"Màn {display} → {value}%")
 
+    def _on_apply_all(self, _button) -> None:
+        for row in self.rows:
+            row._apply(row.get_value())
+
     def _on_refresh(self, _button) -> None:
+        self._load_errors = 0
         if self.status_label:
             self.status_label.set_text("Đang đọc lại…")
         for row in self.rows:
@@ -321,13 +364,15 @@ class BrightnessApp(Gtk.Application):
 
     def _step_all(self, delta: int) -> None:
         for row in self.rows:
-            value = max(0, min(100, int(row.scale.get_value()) + delta))
+            value = max(0, min(100, row.get_value() + delta))
             row.set_value(value, apply_now=True)
 
 
 def main() -> None:
     if not DDCUTIL.exists():
-        raise SystemExit(f"Không tìm thấy {DDCUTIL}")
+        raise SystemExit(
+            f"Không tìm thấy ddcutil-run tại {DDCUTIL}. Chạy: install.sh"
+        )
     app = BrightnessApp()
     app.run(None)
 

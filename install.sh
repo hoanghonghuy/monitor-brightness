@@ -31,7 +31,10 @@ do
 done
 
 ln -sf "$ROOT/ddcutilrc" "$DDCUTILRC"
-ln -sf "$ROOT/monitor-brightness.desktop" "$APP_DIR/monitor-brightness.desktop"
+
+rm -f "$APP_DIR/monitor-brightness.desktop"
+sed "s|^Exec=.*|Exec=$BIN_DIR/monitor-brightness|" "$ROOT/monitor-brightness.desktop" \
+  > "$APP_DIR/monitor-brightness.desktop"
 
 if command -v update-desktop-database >/dev/null; then
   update-desktop-database "$APP_DIR" 2>/dev/null || true
