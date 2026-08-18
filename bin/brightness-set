@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# brightness-set [display] [percent]
+#   brightness-set 50       -> màn 1, 50%
+#   brightness-set 2 80     -> màn 2, 80%
+set -euo pipefail
+
+DDC="$(command -v ddcutil-run)"
+
+display=1
+value=""
+
+if [[ $# -eq 1 ]]; then
+  value="$1"
+elif [[ $# -eq 2 ]]; then
+  display="$1"
+  value="$2"
+else
+  echo "Dùng: brightness-set [display] <percent>" >&2
+  exit 1
+fi
+
+if ! [[ "$value" =~ ^[0-9]+$ ]] || (( value < 0 || value > 100 )); then
+  echo "Giá trị phải từ 0 đến 100." >&2
+  exit 1
+fi
+
+"$DDC" --display "$display" setvcp 10 "$value"
+echo "Màn $display -> ${value}%"

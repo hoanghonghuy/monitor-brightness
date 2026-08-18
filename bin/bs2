@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# bs2 <percent> — màn 2, ví dụ: bs2 40
+set -euo pipefail
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ $# -ne 1 ]]; then
+  echo "Dùng: bs2 <0-100>" >&2
+  exit 1
+fi
+exec "$BIN/brightness-set" 2 "$1"

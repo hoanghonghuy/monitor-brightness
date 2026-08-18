@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# brightness-down [display] [step=10]
+set -euo pipefail
+
+DDC="$(command -v ddcutil-run)"
+display="${1:-1}"
+step="${2:-10}"
+
+current="$("$DDC" --display "$display" getvcp 10 --brief | awk '{print $4}')"
+next=$(( current - step ))
+(( next < 0 )) && next=0
+
+"$DDC" --display "$display" setvcp 10 "$next"
+echo "Màn $display: ${current}% -> ${next}%"

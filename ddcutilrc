@@ -1,0 +1,2 @@
+# Giảm sleep chờ monitor phản hồi (tăng tốc set/get qua DDC/CI)
+sleep-multiplier 0.2

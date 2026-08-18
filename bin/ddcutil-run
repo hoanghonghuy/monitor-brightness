@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Helper: gọi ddcutil với quyền i2c + tùy chọn tăng tốc
+set -euo pipefail
+
+if ! command -v ddcutil >/dev/null; then
+  echo "Chưa cài ddcutil. Cài: sudo apt install ddcutil" >&2
+  exit 1
+fi
+
+has_sleep_multiplier=false
+has_noverify=false
+for arg in "$@"; do
+  [[ "$arg" == --sleep-multiplier ]] && has_sleep_multiplier=true
+  [[ "$arg" == --noverify ]] && has_noverify=true
+done
+
+extra_args=()
+if ! $has_sleep_multiplier; then
+  extra_args+=(--sleep-multiplier 0.2)
+fi
+if ! $has_noverify; then
+  extra_args+=(--noverify)
+fi
+
+has_i2c_read=false
+for dev in /dev/i2c-*; do
+  if [[ -r "$dev" ]]; then
+    has_i2c_read=true
+    break
+  fi
+done
+
+if $has_i2c_read; then
+  exec ddcutil "${extra_args[@]}" "$@"
+fi
+
+if getent group i2c >/dev/null; then
+  quoted=""
+  for arg in "${extra_args[@]}" "$@"; do
+    quoted+=" $(printf '%q' "$arg")"
+  done
+  exec sg i2c -c "ddcutil${quoted}"
+fi
+
+echo "Không có quyền i2c. Chạy: sudo ddcutil install-non-root && đăng xuất/đăng nhập lại." >&2
+exit 1

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Độ sáng màn hình
+Comment=Điều chỉnh độ sáng màn ngoài qua ddcutil
+Exec=monitor-brightness
+Icon=preferences-desktop-display-brightness
+Terminal=false
+Type=Application
+Categories=Settings;Utility;

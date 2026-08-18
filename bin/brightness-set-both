@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# brightness-set-both <percent>  — set cả 2 màn (~1.2s)
+set -euo pipefail
+
+if [[ $# -ne 1 ]] || ! [[ "$1" =~ ^[0-9]+$ ]] || (( "$1" < 0 || "$1" > 100 )); then
+  echo "Dùng: brightness-set-both <0-100>" >&2
+  exit 1
+fi
+
+DDC="$(command -v ddcutil-run)"
+value="$1"
+
+"$DDC" --display 1 setvcp 10 "$value"
+"$DDC" --display 2 setvcp 10 "$value"
+echo "Cả 2 màn -> ${value}%"

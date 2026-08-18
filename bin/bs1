@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# bs1 <percent> — màn 1, ví dụ: bs1 40
+set -euo pipefail
+BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$BIN/brightness-set" "$@"
